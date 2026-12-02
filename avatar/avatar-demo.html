@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Avatar state demo</title>
+<style>
+  body { font-family: system-ui, sans-serif; display: grid; place-items: center; gap: 16px; padding: 32px; background: #f4f6fa; }
+  #avatar { width: 256px; height: 256px; }
+  button { margin: 2px; padding: 6px 12px; }
+</style>
+</head>
+<body>
+  <img id="avatar" alt="Assistant avatar">
+  <div>
+    <button data-s="idle">idle</button>
+    <button data-s="listening">listening</button>
+    <button data-s="thinking">thinking</button>
+    <button data-s="talking">talking</button>
+    <button data-s="happy">happy</button>
+    <button data-s="error">error</button>
+  </div>
+
+<script>
+/*
+  Avatar controller.
+  Put this file next to the "states" folder from the export.
+  Call avatar.set("thinking") etc. from your chat code.
+*/
+class ChatAvatar {
+  constructor(img, { size = 512, base = "states/" } = {}) {
+    this.img = img;
+    this.src = s => `${base}avatar_${s}_${size}.png`;
+    this.state = "idle";
+    this.talkTimer = null;
+    this.blinkTimer = null;
+    // preload every frame so swaps never flash
+    ["idle","blink","listening","thinking","talk_small","talk_wide","talk_o","happy","error"]
+      .forEach(s => { const i = new Image(); i.src = this.src(s); });
+    this.set("idle");
+  }
+
+  show(frame) { this.img.src = this.src(frame); }
+
+  set(state) {
+    this.state = state;
+    clearInterval(this.talkTimer);
+    clearTimeout(this.blinkTimer);
+    if (state === "talking") return this.startTalking();
+    this.show(state);
+    if (state === "idle" || state === "listening") this.scheduleBlink();
+  }
+
+  // Simple talking: cycle mouth shapes at ~9 frames/sec while the reply streams.
+  startTalking() {
+    const mouths = ["talk_small", "talk_wide", "idle", "talk_o", "talk_wide", "talk_small"];
+    let i = 0;
+    this.talkTimer = setInterval(() => {
+      // a little randomness looks less robotic
+      i = (i + 1 + (Math.random() < 0.3 ? 1 : 0)) % mouths.length;
+      this.show(mouths[i]);
+    }, 110);
+  }
+
+  // Better talking when you play voice audio (TTS): open the mouth by loudness.
+  talkWithAudio(audioEl) {
+    clearInterval(this.talkTimer);
+    const ctx = new AudioContext();
+    const src = ctx.createMediaElementSource(audioEl);
+    const analyser = ctx.createAnalyser();
+    analyser.fftSize = 512;
+    src.connect(analyser); analyser.connect(ctx.destination);
+    const data = new Uint8Array(analyser.fftSize);
+    this.state = "talking";
+    const tick = () => {
+      if (audioEl.paused || audioEl.ended) { this.set("idle"); return; }
+      analyser.getByteTimeDomainData(data);
+      let sum = 0; for (const v of data) sum += (v - 128) ** 2;
+      const vol = Math.sqrt(sum / data.length);       // 0..~60
+      this.show(vol < 4 ? "idle" : vol < 12 ? "talk_small" : vol < 22 ? "talk_o" : "talk_wide");
+      requestAnimationFrame(tick);
+    };
+    tick();
+  }
+
+  scheduleBlink() {
+    this.blinkTimer = setTimeout(() => {
+      const back = this.state;
+      this.show("blink");
+      setTimeout(() => { if (this.state === back) { this.show(back); this.scheduleBlink(); } }, 120);
+    }, 2500 + Math.random() * 3000);
+  }
+
+  // Flash a reaction, then go back to idle.
+  react(state, ms = 1500) { this.set(state); setTimeout(() => this.set("idle"), ms); }
+}
+
+const avatar = new ChatAvatar(document.getElementById("avatar"));
+document.querySelectorAll("button").forEach(b => b.onclick = () => avatar.set(b.dataset.s));
+
+/* Wiring to chat events (example):
+   input.addEventListener("input", () => avatar.set("listening"));
+   onSend      -> avatar.set("thinking")
+   onFirstToken-> avatar.set("talking")
+   onDone      -> avatar.set("idle")      // or avatar.react("happy") after a task is completed
+   onError     -> avatar.react("error", 2500)
+*/
+</script>
+</body>
+</html>
